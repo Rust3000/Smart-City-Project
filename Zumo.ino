@@ -9,6 +9,7 @@
 Zumo32U4Motors motors;
 Zumo32U4LineSensors lineSensors;
 Zumo32U4ProximitySensors proxSensors;
+Zumo32U4Buzzer buzzer;
 
 Zumo32U4ButtonA buttonA;
 Zumo32U4ButtonB buttonB;
@@ -65,7 +66,6 @@ unsigned long stateStart = 0;
 bool markerCleared = false;
 bool bMarkerCleared = false;
 
-// Obstacle detection
 uint8_t obstacleCount = 0;
 
 bool obstaclePaused = false;
@@ -77,6 +77,18 @@ unsigned long obstaclePauseStart = 0;
 
 void stopRobot() {
   motors.setSpeeds(0, 0);
+}
+
+// ==========================================
+// SOUND NOTIFICATIONS
+// ==========================================
+
+void beepLowBattery() {
+  buzzer.play("!L16 c c c");
+}
+
+void beepFullyCharged() {
+  buzzer.play("!L8 e");
 }
 
 // ==========================================
@@ -187,6 +199,9 @@ void updateBattery() {
 
     stopRobot();
 
+    // Three short beeps at 20%.
+    beepLowBattery();
+
     state = TURNING;
     stateStart = millis();
 
@@ -244,6 +259,9 @@ void updateCharging() {
 
     battery = 100;
 
+    // One longer beep at 100%.
+    beepFullyCharged();
+
     state = EXPLORING;
     stateStart = millis();
 
@@ -258,8 +276,6 @@ void updateCharging() {
 
 void findFirstMarker() {
 
-  // Leave the starting home marker first.
-
   if (!bMarkerCleared) {
 
     if (!detectHomeMarker()) {
@@ -269,8 +285,6 @@ void findFirstMarker() {
     followLine();
     return;
   }
-
-  // Find the next wide marker.
 
   if (detectHomeMarker()) {
 
@@ -313,9 +327,6 @@ void turn90Degrees() {
 
 void followNewLine() {
 
-  // Leave the first marker before looking
-  // for the second marker.
-
   if (!bMarkerCleared) {
 
     if (!detectHomeMarker()) {
@@ -325,8 +336,6 @@ void followNewLine() {
     followLine();
     return;
   }
-
-  // Find the second marker.
 
   if (detectHomeMarker()) {
 
@@ -367,8 +376,6 @@ void loop() {
 
     stopRobot();
 
-    // BUTTON A: BATTERY MISSION
-
     if (buttonA.getSingleDebouncedPress()) {
 
       calibrateSensors();
@@ -384,8 +391,6 @@ void loop() {
       stateStart = millis();
 
     }
-
-    // BUTTON B: TWO-MARKER MISSION
 
     else if (buttonB.getSingleDebouncedPress()) {
 
@@ -433,9 +438,6 @@ void loop() {
       return;
     }
 
-    // Resume the mission when the obstacle
-    // disappears, preserving elapsed timers.
-
     if (obstaclePaused) {
 
       unsigned long pauseDuration =
@@ -454,20 +456,12 @@ void loop() {
 
   switch (state) {
 
-    // --------------------------------------
-    // A: EXPLORING
-    // --------------------------------------
-
     case EXPLORING:
 
       followLine();
       updateBattery();
 
       break;
-
-    // --------------------------------------
-    // A: TURN AROUND
-    // --------------------------------------
 
     case TURNING:
 
@@ -486,19 +480,11 @@ void loop() {
 
       break;
 
-    // --------------------------------------
-    // A: RETURN HOME
-    // --------------------------------------
-
     case RETURNING:
 
       returnHome();
 
       break;
-
-    // --------------------------------------
-    // A: CHARGING
-    // --------------------------------------
 
     case CHARGING:
 
@@ -506,19 +492,11 @@ void loop() {
 
       break;
 
-    // --------------------------------------
-    // B: FIND FIRST MARKER
-    // --------------------------------------
-
     case B_FIND_FIRST_MARKER:
 
       findFirstMarker();
 
       break;
-
-    // --------------------------------------
-    // B: TURN 90 DEGREES
-    // --------------------------------------
 
     case B_TURN_90:
 
@@ -526,19 +504,11 @@ void loop() {
 
       break;
 
-    // --------------------------------------
-    // B: FOLLOW NEW LINE
-    // --------------------------------------
-
     case B_FOLLOW_NEW_LINE:
 
       followNewLine();
 
       break;
-
-    // --------------------------------------
-    // WAITING AND FINISHED
-    // --------------------------------------
 
     case WAITING:
     case B_FINISHED:
