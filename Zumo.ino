@@ -1,210 +1,338 @@
+
 #include <Wire.h>
 #include <Zumo32U4.h>
 
-
-// ==================================================
+// ==========================================
 // HARDWARE
-// ==================================================
+// ==========================================
 
-Zumo32U4Buzzer buzzer;
-Zumo32U4LineSensors lineSensors;
 Zumo32U4Motors motors;
-Zumo32U4ButtonA buttonA;
+Zumo32U4LineSensors lineSensors;
 Zumo32U4ProximitySensors proxSensors;
 
+Zumo32U4ButtonA buttonA;
+Zumo32U4ButtonB buttonB;
 
-// ==================================================
+unsigned int sensorValues[3];
+
+// ==========================================
 // SETTINGS
-// ==================================================
+// ==========================================
 
-const int MAX_SPEED = 100;
-const int BASE_SPEED = 65;
-const int OBJECT_THRESHOLD = 12;
+const uint16_t MAX_SPEED = 180;
+const uint16_t TURN_SPEED = 150;
 
-#define NUM_SENSORS 5
+const unsigned long EXPLORATION_TIME = 30000;
+const unsigned long CHARGING_TIME = 10000;
+const unsigned long TURN_DURATION = 900;
 
-unsigned int sensors[NUM_SENSORS];
+const uint16_t BLACK_THRESHOLD = 700;
 
+// Proximity sensor sensitivity.
+// Readings range from 0 to 6.
+const uint8_t PROX_THRESHOLD = 6;
 
-// ==================================================
+// ==========================================
+// ROBOT STATES
+// ==========================================
+
+enum RobotState {
+  WAITING,
+  EXPLORING,
+  TURNING,
+  RETURNING,
+  CHARGING
+};
+
+RobotState state = WAITING;
+
+// ==========================================
 // VARIABLES
-// ==================================================
+// ==========================================
 
-int previousCorrection = 0;
+int battery = 100;
 int lastError = 0;
 
-bool robotRunning = false;
+unsigned long stateStart = 0;
 
+bool markerCleared = false;
 
-// ==================================================
+// ==========================================
 // MOTOR CONTROL
-// ==================================================
+// ==========================================
 
-void stopRobot()
-{
+void stopRobot() {
   motors.setSpeeds(0, 0);
-
-  previousCorrection = 0;
-  lastError = 0;
 }
 
+// ==========================================
+// OBSTACLE DETECTION
+// ==========================================
 
-// ==================================================
-// OBJECT DETECTION
-// ==================================================
+bool obstacleDetected() {
 
-bool objectDetected()
-{
   proxSensors.read();
 
-  int left = proxSensors.countsFrontWithLeftLeds();
-  int right = proxSensors.countsFrontWithRightLeds();
+  uint8_t leftReading =
+    proxSensors.countsFrontWithLeftLeds();
 
-  int detection = left + right;
+  uint8_t rightReading =
+    proxSensors.countsFrontWithRightLeds();
 
-  return detection >= OBJECT_THRESHOLD;
+  return (
+    leftReading >= PROX_THRESHOLD &&
+    rightReading >= PROX_THRESHOLD
+  );
 }
 
+// ==========================================
+// SENSOR CALIBRATION
+// ==========================================
 
-// ==================================================
-// LINE FOLLOWING
-// ==================================================
+void calibrateSensors() {
 
-void followLine()
-{
-  // Read line sensors
-  int position = lineSensors.readLine(sensors);
+  for (uint16_t i = 0; i < 120; i++) {
 
-  // Calculate line error
-  int error = position - 2000;
-
-  // PD controller
-  int P = error / 12;
-  int D = (error - lastError) / 25;
-
-  int correction = P + D;
-
-  lastError = error;
-
-  // Smooth steering changes
-  correction = (previousCorrection * 3 + correction) / 4;
-
-  previousCorrection = correction;
-
-  // Calculate motor speeds
-  int leftSpeed = BASE_SPEED + correction;
-  int rightSpeed = BASE_SPEED - correction;
-
-  // Limit motor speeds
-  leftSpeed = constrain(leftSpeed, 0, MAX_SPEED);
-  rightSpeed = constrain(rightSpeed, 0, MAX_SPEED);
-
-  // Set motor speeds
-  motors.setSpeeds(leftSpeed, rightSpeed);
-}
-
-
-// ==================================================
-// BUTTON CONTROL
-// ==================================================
-
-void handleButton()
-{
-  if (buttonA.getSingleDebouncedPress())
-  {
-    robotRunning = !robotRunning;
-
-    if (robotRunning)
-    {
-      // Reset controller when starting
-      previousCorrection = 0;
-      lastError = 0;
-
-      buzzer.play(">c32");
+    if (i < 30 || i > 90) {
+      motors.setSpeeds(120, -120);
     }
-    else
-    {
-      stopRobot();
-
-      buzzer.play(">g32");
-    }
-  }
-}
-
-
-// ==================================================
-// SETUP
-// ==================================================
-
-void setup()
-{
-  // Welcome sound
-  buzzer.play(">g32>>c32");
-
-  // Initialize sensors
-  lineSensors.initFiveSensors();
-  proxSensors.initFrontSensor();
-
-  // Wait for button A
-  buttonA.waitForButton();
-
-  // Calibration delay
-  delay(1000);
-
-  // Calibrate line sensors
-  for (int i = 0; i < 120; i++)
-  {
-    if (i > 30 && i <= 90)
-    {
-      motors.setSpeeds(-200, 200);
-    }
-    else
-    {
-      motors.setSpeeds(200, -200);
+    else {
+      motors.setSpeeds(-120, 120);
     }
 
     lineSensors.calibrate();
   }
 
-  // Stop after calibration
   stopRobot();
-
-  // Calibration complete sound
-  buzzer.play(">g32>>c32");
-
-  // Wait for sound to finish
-  while (buzzer.isPlaying())
-  {
-  }
-
-  // Start in OFF mode
-  robotRunning = false;
 }
 
+// ==========================================
+// LINE FOLLOWING
+// ==========================================
 
-// ==================================================
-// MAIN LOOP
-// ==================================================
+void followLine() {
 
-void loop()
-{
-  // Check button
-  handleButton();
+  int position = lineSensors.readLine(sensorValues);
 
-  // Keep robot stopped when OFF
-  if (!robotRunning)
-  {
+  int error = position - 1000;
+
+  int speedDifference =
+    error / 4 + 2 * (error - lastError);
+
+  lastError = error;
+
+  int leftSpeed = MAX_SPEED + speedDifference;
+  int rightSpeed = MAX_SPEED - speedDifference;
+
+  leftSpeed = constrain(leftSpeed, 0, MAX_SPEED);
+  rightSpeed = constrain(rightSpeed, 0, MAX_SPEED);
+
+  motors.setSpeeds(leftSpeed, rightSpeed);
+}
+
+// ==========================================
+// HOME MARKER DETECTION
+// ==========================================
+
+bool detectHomeMarker() {
+
+  lineSensors.readCalibrated(sensorValues);
+
+  return (
+    sensorValues[0] > BLACK_THRESHOLD &&
+    sensorValues[1] > BLACK_THRESHOLD &&
+    sensorValues[2] > BLACK_THRESHOLD
+  );
+}
+
+// ==========================================
+// BATTERY SIMULATION
+// ==========================================
+
+void updateBattery() {
+
+  unsigned long elapsed = millis() - stateStart;
+
+  battery = 100 -
+    (80UL * elapsed / EXPLORATION_TIME);
+
+  battery = constrain(battery, 20, 100);
+
+  if (elapsed >= EXPLORATION_TIME) {
+
+    battery = 20;
+
     stopRobot();
+
+    state = TURNING;
+    stateStart = millis();
+
+    markerCleared = false;
+  }
+}
+
+// ==========================================
+// RETURN HOME
+// ==========================================
+
+void returnHome() {
+
+  // Leave the starting marker first.
+  if (!markerCleared) {
+
+    if (!detectHomeMarker()) {
+      markerCleared = true;
+    }
+
+    followLine();
     return;
   }
 
-  // Check for objects
-  if (objectDetected())
-  {
+  // Check for the wide black marker.
+  if (detectHomeMarker()) {
+
     stopRobot();
+
+    state = CHARGING;
+    stateStart = millis();
+
+    battery = 20;
+
     return;
   }
 
-  // Follow line
   followLine();
+}
+
+// ==========================================
+// CHARGING
+// ==========================================
+
+void updateCharging() {
+
+  stopRobot();
+
+  unsigned long elapsed = millis() - stateStart;
+
+  battery = 20 +
+    (80UL * elapsed / CHARGING_TIME);
+
+  battery = constrain(battery, 20, 100);
+
+  if (elapsed >= CHARGING_TIME) {
+
+    battery = 100;
+
+    state = EXPLORING;
+    stateStart = millis();
+
+    lastError = 0;
+    markerCleared = false;
+  }
+}
+
+// ==========================================
+// SETUP
+// ==========================================
+
+void setup() {
+
+  // Three downward-facing line sensors.
+  lineSensors.initThreeSensors();
+
+  // Three proximity sensors.
+  // Requires the appropriate front-array jumpers.
+  proxSensors.initThreeSensors();
+
+  stopRobot();
+}
+
+// ==========================================
+// MAIN LOOP
+// ==========================================
+
+void loop() {
+
+  // ========================================
+  // BUTTON B - RESERVED FOR FUTURE FUNCTION
+  // ========================================
+
+  if (buttonB.getSingleDebouncedPress()) {
+    // Function B will be added later.
+  }
+
+  // ========================================
+  // OBSTACLE SAFETY CHECK
+  // ========================================
+
+  if (state != WAITING && state != CHARGING) {
+
+    if (obstacleDetected()) {
+
+      stopRobot();
+
+      return;
+    }
+  }
+
+  // ========================================
+  // STATE MACHINE
+  // ========================================
+
+  switch (state) {
+
+    case WAITING:
+
+      stopRobot();
+
+      if (buttonA.getSingleDebouncedPress()) {
+
+        calibrateSensors();
+
+        battery = 100;
+        lastError = 0;
+
+        state = EXPLORING;
+        stateStart = millis();
+      }
+
+      break;
+
+    case EXPLORING:
+
+      followLine();
+
+      updateBattery();
+
+      break;
+
+    case TURNING:
+
+      motors.setSpeeds(TURN_SPEED, -TURN_SPEED);
+
+      if (millis() - stateStart >= TURN_DURATION) {
+
+        stopRobot();
+
+        state = RETURNING;
+        stateStart = millis();
+
+        lastError = 0;
+        markerCleared = false;
+      }
+
+      break;
+
+    case RETURNING:
+
+      returnHome();
+
+      break;
+
+    case CHARGING:
+
+      updateCharging();
+
+      break;
+  }
 }
