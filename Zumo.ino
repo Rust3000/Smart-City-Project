@@ -24,13 +24,15 @@ const uint16_t TURN_SPEED = 150;
 
 const unsigned long EXPLORATION_TIME = 30000;
 const unsigned long CHARGING_TIME = 10000;
+
 const unsigned long TURN_DURATION = 900;
+const unsigned long TURN_90_DURATION = 450;
 
 const uint16_t BLACK_THRESHOLD = 700;
 
-// Proximity sensor sensitivity.
-// Readings range from 0 to 6.
+// Obstacle detection
 const uint8_t PROX_THRESHOLD = 6;
+const uint8_t REQUIRED_DETECTIONS = 3;
 
 // ==========================================
 // ROBOT STATES
@@ -41,7 +43,12 @@ enum RobotState {
   EXPLORING,
   TURNING,
   RETURNING,
-  CHARGING
+  CHARGING,
+
+  B_FIND_FIRST_MARKER,
+  B_TURN_90,
+  B_FOLLOW_NEW_LINE,
+  B_FINISHED
 };
 
 RobotState state = WAITING;
@@ -56,6 +63,13 @@ int lastError = 0;
 unsigned long stateStart = 0;
 
 bool markerCleared = false;
+bool bMarkerCleared = false;
+
+// Obstacle detection
+uint8_t obstacleCount = 0;
+
+bool obstaclePaused = false;
+unsigned long obstaclePauseStart = 0;
 
 // ==========================================
 // MOTOR CONTROL
@@ -79,10 +93,19 @@ bool obstacleDetected() {
   uint8_t rightReading =
     proxSensors.countsFrontWithRightLeds();
 
-  return (
-    leftReading >= PROX_THRESHOLD &&
-    rightReading >= PROX_THRESHOLD
-  );
+  if (leftReading >= PROX_THRESHOLD &&
+      rightReading >= PROX_THRESHOLD) {
+
+    if (obstacleCount < REQUIRED_DETECTIONS) {
+      obstacleCount++;
+    }
+
+  } else {
+
+    obstacleCount = 0;
+  }
+
+  return obstacleCount >= REQUIRED_DETECTIONS;
 }
 
 // ==========================================
@@ -172,12 +195,11 @@ void updateBattery() {
 }
 
 // ==========================================
-// RETURN HOME
+// A MISSION: RETURN HOME
 // ==========================================
 
 void returnHome() {
 
-  // Leave the starting marker first.
   if (!markerCleared) {
 
     if (!detectHomeMarker()) {
@@ -188,7 +210,6 @@ void returnHome() {
     return;
   }
 
-  // Check for the wide black marker.
   if (detectHomeMarker()) {
 
     stopRobot();
@@ -205,7 +226,7 @@ void returnHome() {
 }
 
 // ==========================================
-// CHARGING
+// A MISSION: CHARGING
 // ==========================================
 
 void updateCharging() {
@@ -232,16 +253,101 @@ void updateCharging() {
 }
 
 // ==========================================
+// B MISSION: FIND FIRST MARKER
+// ==========================================
+
+void findFirstMarker() {
+
+  // Leave the starting home marker first.
+
+  if (!bMarkerCleared) {
+
+    if (!detectHomeMarker()) {
+      bMarkerCleared = true;
+    }
+
+    followLine();
+    return;
+  }
+
+  // Find the next wide marker.
+
+  if (detectHomeMarker()) {
+
+    stopRobot();
+
+    state = B_TURN_90;
+    stateStart = millis();
+
+    lastError = 0;
+
+    return;
+  }
+
+  followLine();
+}
+
+// ==========================================
+// B MISSION: TURN 90 DEGREES LEFT
+// ==========================================
+
+void turn90Degrees() {
+
+  motors.setSpeeds(-TURN_SPEED, TURN_SPEED);
+
+  if (millis() - stateStart >= TURN_90_DURATION) {
+
+    stopRobot();
+
+    state = B_FOLLOW_NEW_LINE;
+    stateStart = millis();
+
+    lastError = 0;
+    bMarkerCleared = false;
+  }
+}
+
+// ==========================================
+// B MISSION: FOLLOW NEW LINE
+// ==========================================
+
+void followNewLine() {
+
+  // Leave the first marker before looking
+  // for the second marker.
+
+  if (!bMarkerCleared) {
+
+    if (!detectHomeMarker()) {
+      bMarkerCleared = true;
+    }
+
+    followLine();
+    return;
+  }
+
+  // Find the second marker.
+
+  if (detectHomeMarker()) {
+
+    stopRobot();
+
+    state = B_FINISHED;
+
+    return;
+  }
+
+  followLine();
+}
+
+// ==========================================
 // SETUP
 // ==========================================
 
 void setup() {
 
-  // Three downward-facing line sensors.
   lineSensors.initThreeSensors();
 
-  // Three proximity sensors.
-  // Requires the appropriate front-array jumpers.
   proxSensors.initThreeSensors();
 
   stopRobot();
@@ -254,24 +360,91 @@ void setup() {
 void loop() {
 
   // ========================================
-  // BUTTON B - RESERVED FOR FUTURE FUNCTION
+  // MISSION SELECTION
   // ========================================
 
-  if (buttonB.getSingleDebouncedPress()) {
-    // Function B will be added later.
+  if (state == WAITING) {
+
+    stopRobot();
+
+    // BUTTON A: BATTERY MISSION
+
+    if (buttonA.getSingleDebouncedPress()) {
+
+      calibrateSensors();
+
+      battery = 100;
+      lastError = 0;
+      markerCleared = false;
+
+      obstacleCount = 0;
+      obstaclePaused = false;
+
+      state = EXPLORING;
+      stateStart = millis();
+
+    }
+
+    // BUTTON B: TWO-MARKER MISSION
+
+    else if (buttonB.getSingleDebouncedPress()) {
+
+      calibrateSensors();
+
+      lastError = 0;
+      bMarkerCleared = false;
+
+      obstacleCount = 0;
+      obstaclePaused = false;
+
+      state = B_FIND_FIRST_MARKER;
+      stateStart = millis();
+
+    }
+
+    return;
   }
 
   // ========================================
-  // OBSTACLE SAFETY CHECK
+  // PERMANENT STOP
   // ========================================
 
-  if (state != WAITING && state != CHARGING) {
+  if (state == B_FINISHED) {
+
+    stopRobot();
+    return;
+  }
+
+  // ========================================
+  // OBSTACLE DETECTION
+  // ========================================
+
+  if (state != CHARGING) {
 
     if (obstacleDetected()) {
 
       stopRobot();
 
+      if (!obstaclePaused) {
+        obstaclePaused = true;
+        obstaclePauseStart = millis();
+      }
+
       return;
+    }
+
+    // Resume the mission when the obstacle
+    // disappears, preserving elapsed timers.
+
+    if (obstaclePaused) {
+
+      unsigned long pauseDuration =
+        millis() - obstaclePauseStart;
+
+      stateStart += pauseDuration;
+
+      obstaclePaused = false;
+      obstacleCount = 0;
     }
   }
 
@@ -281,30 +454,20 @@ void loop() {
 
   switch (state) {
 
-    case WAITING:
-
-      stopRobot();
-
-      if (buttonA.getSingleDebouncedPress()) {
-
-        calibrateSensors();
-
-        battery = 100;
-        lastError = 0;
-
-        state = EXPLORING;
-        stateStart = millis();
-      }
-
-      break;
+    // --------------------------------------
+    // A: EXPLORING
+    // --------------------------------------
 
     case EXPLORING:
 
       followLine();
-
       updateBattery();
 
       break;
+
+    // --------------------------------------
+    // A: TURN AROUND
+    // --------------------------------------
 
     case TURNING:
 
@@ -323,15 +486,64 @@ void loop() {
 
       break;
 
+    // --------------------------------------
+    // A: RETURN HOME
+    // --------------------------------------
+
     case RETURNING:
 
       returnHome();
 
       break;
 
+    // --------------------------------------
+    // A: CHARGING
+    // --------------------------------------
+
     case CHARGING:
 
       updateCharging();
+
+      break;
+
+    // --------------------------------------
+    // B: FIND FIRST MARKER
+    // --------------------------------------
+
+    case B_FIND_FIRST_MARKER:
+
+      findFirstMarker();
+
+      break;
+
+    // --------------------------------------
+    // B: TURN 90 DEGREES
+    // --------------------------------------
+
+    case B_TURN_90:
+
+      turn90Degrees();
+
+      break;
+
+    // --------------------------------------
+    // B: FOLLOW NEW LINE
+    // --------------------------------------
+
+    case B_FOLLOW_NEW_LINE:
+
+      followNewLine();
+
+      break;
+
+    // --------------------------------------
+    // WAITING AND FINISHED
+    // --------------------------------------
+
+    case WAITING:
+    case B_FINISHED:
+
+      stopRobot();
 
       break;
   }
